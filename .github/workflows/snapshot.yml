@@ -1,0 +1,60 @@
+name: snapshot
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: snapshot
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # 复用上一次的快照，某个源临时失败时保留旧数据
+      - uses: actions/cache/restore@v4
+        with:
+          path: public/data
+          key: hot-data-${{ github.run_id }}
+          restore-keys: hot-data-
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: 拉取 DailyHotApi 并启动
+        run: |
+          git clone --depth 1 https://github.com/imsyy/DailyHotApi.git api
+          cd api
+          pnpm install --no-frozen-lockfile
+          NODE_ENV=development nohup pnpm exec tsx src/index.ts > /tmp/api.log 2>&1 &
+          sleep 10
+          curl -sS -m 20 "http://127.0.0.1:6688/weibo?cache=false" | head -c 120 || true
+
+      - name: 生成快照
+        run: node scripts/snapshot.mjs
+
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: public/data
+          key: hot-data-${{ github.run_id }}
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+      - uses: actions/deploy-pages@v4
